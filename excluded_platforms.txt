@@ -1,0 +1,38 @@
+# Root domains of big shared platforms that must never be flagged.
+# Only an exact match is dropped: subdomains (for example evil.github.io)
+# stay in the feed. One registrable domain per line.
+google.com
+googleusercontent.com
+youtube.com
+blogspot.com
+github.io
+microsoft.com
+live.com
+outlook.com
+office.com
+sharepoint.com
+apple.com
+icloud.com
+amazon.com
+amazonaws.com
+cloudfront.net
+azurewebsites.net
+facebook.com
+instagram.com
+whatsapp.com
+x.com
+twitter.com
+linkedin.com
+wikipedia.org
+cloudflare.com
+pages.dev
+workers.dev
+netlify.app
+vercel.app
+herokuapp.com
+firebaseapp.com
+web.app
+dropbox.com
+wixsite.com
+weebly.com
+godaddysites.com

@@ -1,0 +1,43 @@
+name: Update phishing feed
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-feed
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build the feed
+        run: |
+          code=0
+          python build_feed.py \
+            --source-url https://phish.co.za/latest/phishing-domains-ACTIVE.txt \
+            --fallback-url https://raw.githubusercontent.com/Phishing-Database/Phishing.Database/master/phishing-domains-ACTIVE.txt \
+            --out . --etag-file .etag || code=$?
+          # 3 means the source has not changed; there is nothing to commit.
+          if [ "$code" -ne 0 ] && [ "$code" -ne 3 ]; then exit "$code"; fi
+      - name: Commit changes
+        run: |
+          for file in phishing-domains.txt phishing-domains.json .etag; do
+            if [ -f "$file" ] || git ls-files --error-unmatch "$file" >/dev/null 2>&1; then
+              git add -- "$file"
+            fi
+          done
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Update phishing feed"
+          git push

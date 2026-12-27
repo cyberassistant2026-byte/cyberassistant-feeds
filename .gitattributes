@@ -1,0 +1,3 @@
+# Keep the published bytes exactly as built: sha256 covers them.
+phishing-domains.txt -text
+phishing-domains.json -text
