@@ -10,6 +10,7 @@ import argparse
 import collections
 import datetime
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
@@ -31,6 +32,9 @@ DEFAULT_PSL = os.path.join(_HERE, "public_suffix_list.dat")
 # The CyberAssistant backend refuses a list beyond these two limits.
 MAX_ENTRIES = 300_000
 MAX_BYTES = 16 * 1024 * 1024
+# Above this many domains the build still succeeds but prints a GitHub Actions
+# warning, so the owner sees the list approaching MAX_ENTRIES before it fails.
+WARN_ENTRIES = 250_000
 
 # Upstream download cap, larger than the output cap because lines are filtered.
 MAX_SOURCE_BYTES = 64 * 1024 * 1024
@@ -137,11 +141,21 @@ def load_public_suffixes(path):
 
 
 def rules_fingerprint(paths):
-    """SHA-256 over the files whose edits must force a full rebuild."""
+    """SHA-256 over the files whose edits must force a full rebuild.
+
+    CRLF is read as LF, so a Windows checkout (core.autocrlf) gives the same
+    fingerprint as the Linux runner.
+    """
     digest = hashlib.sha256()
     for path in paths:
-        digest.update(hashlib.sha256(_read_bytes(path) or b"").digest())
+        data = (_read_bytes(path) or b"").replace(b"\r\n", b"\n")
+        digest.update(hashlib.sha256(data).digest())
     return digest.hexdigest()
+
+
+def _fallback_worthy(response):
+    """True when the primary source refused (403) or failed (5xx)."""
+    return response.status == 403 or 500 <= response.status <= 599
 
 
 def http_fetch(url, etag):
@@ -238,9 +252,18 @@ def build(args, fetch, sleep):
                                      os.path.abspath(__file__)])
 
     url = urls[0]
-    response = fetch(url, _saved_etag(args.etag_file, url, args.out, fingerprint))
-    if response.status == 403 and len(urls) > 1:
-        print("primary source answered 403; trying the fallback", file=sys.stderr)
+    try:
+        response = fetch(url, _saved_etag(args.etag_file, url, args.out, fingerprint))
+    except (OSError, http.client.HTTPException) as error:
+        # Network failures (URLError and TimeoutError are OSErrors).
+        if len(urls) < 2:
+            raise
+        response = None
+        reason = type(error).__name__
+    else:
+        reason = f"HTTP {response.status}"
+    if len(urls) > 1 and (response is None or _fallback_worthy(response)):
+        print(f"primary source failed ({reason}); trying the fallback", file=sys.stderr)
         sleep(PAUSE_SECONDS)
         url = urls[1]
         response = fetch(url, _saved_etag(args.etag_file, url, args.out, fingerprint))
@@ -278,13 +301,15 @@ def build(args, fetch, sleep):
     os.makedirs(args.out, exist_ok=True)
     write_all(files)
     print(f"wrote {len(domains)} domains")
+    if len(domains) > WARN_ENTRIES:
+        print(f"::warning::{len(domains)} domains, close to the limit of {MAX_ENTRIES}")
     return EXIT_OK
 
 
 def main(argv=None, fetch=http_fetch, sleep=time.sleep):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--source-url", required=True)
-    parser.add_argument("--fallback-url", help="tried only if the source answers HTTP 403")
+    parser.add_argument("--fallback-url", help="tried once if the source answers HTTP 403 or 5xx, or cannot be reached")
     parser.add_argument("--out", required=True, help="output folder")
     parser.add_argument("--etag-file", help="keeps the ETag between runs")
     parser.add_argument("--excluded", default=DEFAULT_EXCLUDED)

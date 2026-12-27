@@ -1,6 +1,7 @@
 """Offline tests for build_feed.py: the fetch function is always faked."""
 
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -303,10 +304,64 @@ def test_failure_leaves_outputs_untouched(tmp_path, response):
     assert snapshot(tmp_path) == before
 
 
-def test_no_fallback_on_other_statuses(tmp_path):
-    fetch, sleeps = Fetch(status(500)), []
+@pytest.mark.parametrize("failure", [
+    status(500), status(502), status(503), status(599),
+    OSError("boom"), urllib.error.URLError("down"), TimeoutError("slow"),
+    http.client.RemoteDisconnected("gone"), http.client.IncompleteRead(b""),
+], ids=["500", "502", "503", "599", "oserror", "urlerror", "timeout", "disconnected",
+        "incomplete"])
+def test_fallback_on_server_error_or_network_failure_after_pause(tmp_path, failure):
+    fetch, sleeps = Fetch(failure, ok(b"a.example\n")), []
+    assert run(tmp_path, fetch, "--fallback-url", FALLBACK, sleeps=sleeps) == 0
+    assert [url for url, _ in fetch.calls] == [PRIMARY, FALLBACK]
+    assert sleeps == [10]
+    assert lines(tmp_path) == ["a.example"]
+
+
+@pytest.mark.parametrize("second", [status(503), OSError("boom"), status(404)])
+def test_failed_fallback_leaves_outputs_untouched(tmp_path, second):
+    before = seed(tmp_path)
+    fetch, sleeps = Fetch(status(502), second), []
+    assert run(tmp_path, fetch, "--fallback-url", FALLBACK, sleeps=sleeps) == 1
+    assert (len(fetch.calls), sleeps) == (2, [10])
+    assert snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("code", [400, 404, 410, 429])
+def test_no_fallback_on_other_statuses(tmp_path, code):
+    fetch, sleeps = Fetch(status(code)), []
     assert run(tmp_path, fetch, "--fallback-url", FALLBACK, sleeps=sleeps) == 1
     assert (len(fetch.calls), sleeps) == (1, [])
+
+
+def test_redirect_away_from_https_does_not_fall_back(tmp_path):
+    fetch, sleeps = Fetch(build_feed.BuildError("redirected away from https")), []
+    assert run(tmp_path, fetch, "--fallback-url", FALLBACK, sleeps=sleeps) == 1
+    assert (len(fetch.calls), sleeps) == (1, [])
+
+
+def test_near_the_entry_limit_prints_a_workflow_warning(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(build_feed, "WARN_ENTRIES", 1)
+    assert run(tmp_path, Fetch(ok(b"a.example\n"))) == 0
+    assert "::warning::" not in capsys.readouterr().out
+    assert run(tmp_path, Fetch(ok(b"a.example\nb.example\n"))) == 0
+    out = capsys.readouterr().out
+    assert "::warning::" in out and "2 domains" in out
+    assert "a.example" not in out
+
+
+def test_warning_threshold_is_below_the_limit():
+    assert build_feed.WARN_ENTRIES == 250_000 < build_feed.MAX_ENTRIES
+
+
+def test_rules_fingerprint_ignores_line_endings(tmp_path):
+    lf, crlf = tmp_path / "lf.txt", tmp_path / "crlf.txt"
+    lf.write_bytes(b"a.example\nb.example\n")
+    crlf.write_bytes(b"a.example\r\nb.example\r\n")
+    assert build_feed.rules_fingerprint([lf]) == build_feed.rules_fingerprint([crlf])
+    other = tmp_path / "other.txt"
+    other.write_bytes(b"a.example\n")
+    assert build_feed.rules_fingerprint([lf]) != build_feed.rules_fingerprint([other])
 
 
 def test_non_https_source_is_refused(tmp_path):
