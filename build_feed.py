@@ -30,11 +30,11 @@ DEFAULT_EXCLUDED = os.path.join(_HERE, "excluded_platforms.txt")
 DEFAULT_PSL = os.path.join(_HERE, "public_suffix_list.dat")
 
 # The CyberAssistant backend refuses a list beyond these two limits.
-MAX_ENTRIES = 300_000
+MAX_ENTRIES = 500_000
 MAX_BYTES = 16 * 1024 * 1024
 # Above this many domains the build still succeeds but prints a GitHub Actions
 # warning, so the owner sees the list approaching MAX_ENTRIES before it fails.
-WARN_ENTRIES = 250_000
+WARN_ENTRIES = 450_000
 
 # Upstream download cap, larger than the output cap because lines are filtered.
 MAX_SOURCE_BYTES = 64 * 1024 * 1024

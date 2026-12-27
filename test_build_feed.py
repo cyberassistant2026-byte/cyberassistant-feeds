@@ -351,7 +351,7 @@ def test_near_the_entry_limit_prints_a_workflow_warning(tmp_path, monkeypatch, c
 
 
 def test_warning_threshold_is_below_the_limit():
-    assert build_feed.WARN_ENTRIES == 250_000 < build_feed.MAX_ENTRIES
+    assert build_feed.WARN_ENTRIES == 450_000 < build_feed.MAX_ENTRIES
 
 
 def test_rules_fingerprint_ignores_line_endings(tmp_path):
@@ -380,7 +380,7 @@ def test_over_limit_fails_instead_of_truncating(tmp_path, monkeypatch, limit, va
 
 
 def test_limits_match_the_backend():
-    assert (build_feed.MAX_ENTRIES, build_feed.MAX_BYTES) == (300_000, 16 * 1024 * 1024)
+    assert (build_feed.MAX_ENTRIES, build_feed.MAX_BYTES) == (500_000, 16 * 1024 * 1024)
 
 
 @pytest.mark.parametrize("failing", OUTPUTS)

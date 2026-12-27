@@ -60,8 +60,8 @@ previous files in place.
 The fallback URL is tried once, after a 10 second pause, when the source answers
 HTTP 403 or 5xx or cannot be reached (network error or timeout). Other statuses
 (for example 404) fail the build. The script uses the Python standard library
-only. Above 250,000 domains it prints a GitHub Actions `::warning::` so the list
-is noticed before it reaches the 300,000 limit.
+only. Above 450,000 domains it prints a GitHub Actions `::warning::` so the list
+is noticed before it reaches the 500,000 limit.
 
 ## Rules
 
@@ -75,7 +75,7 @@ is noticed before it reaches the 300,000 limit.
   Its subdomains are kept. The file lists big shared platforms and shared hosts
   that the Public Suffix List does not cover (for example `wordpress.com`,
   `wix.com`, `sites.google.com`, `bit.ly`).
-- Limits (the app's own): 300,000 entries and 16 MB. Beyond either, the build
+- Limits (the app's own): 500,000 entries and 16 MB. Beyond either, the build
   fails and publishes nothing new. This is deliberate: a truncated list would
   silently lose an arbitrary part of the feed.
 
