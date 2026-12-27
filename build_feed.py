@@ -23,8 +23,10 @@ import urllib.request
 USER_AGENT = "cyberassistant-feeds"
 LIST_NAME = "phishing-domains.txt"
 META_NAME = "phishing-domains.json"
-DEFAULT_EXCLUDED = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                "excluded_platforms.txt")
+_HERE = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_EXCLUDED = os.path.join(_HERE, "excluded_platforms.txt")
+# A vendored copy of https://publicsuffix.org/list/public_suffix_list.dat (MPL-2.0).
+DEFAULT_PSL = os.path.join(_HERE, "public_suffix_list.dat")
 
 # The CyberAssistant backend refuses a list beyond these two limits.
 MAX_ENTRIES = 300_000
@@ -88,6 +90,60 @@ def load_excluded(path):
         return parse_domains(handle.read())
 
 
+class PublicSuffixes:
+    """The rules of a Public Suffix List (ICANN and PRIVATE sections alike)."""
+
+    def __init__(self, data):
+        self.exact, self.wildcard, self.exception = set(), set(), set()
+        for line in data.decode("utf-8").splitlines():
+            rule = line.strip().split()[0] if line.strip() else ""
+            if not rule or rule.startswith("//"):
+                continue
+            target = self.exact
+            if rule.startswith("!"):
+                target, rule = self.exception, rule[1:]
+            elif rule.startswith("*."):
+                target, rule = self.wildcard, rule[2:]
+            target.add(_ascii_rule(rule))
+
+    def is_public_suffix(self, host):
+        """True when ``host`` (lowercase ASCII) is itself a public suffix.
+
+        Exact rules match the host; ``*.x`` matches any single label before
+        ``x``; ``!host`` exceptions win. Subdomains of a suffix are not suffixes.
+        """
+        if host in self.exception:
+            return False
+        if host in self.exact:
+            return True
+        _, _, parent = host.partition(".")
+        return bool(parent) and parent in self.wildcard
+
+
+def _ascii_rule(rule):
+    """The rule in the ASCII (punycode) form that ``normalise`` keeps."""
+    rule = rule.lower()
+    if rule.isascii():
+        return rule
+    try:
+        return rule.encode("idna").decode("ascii")
+    except UnicodeError:
+        return rule  # never equal to an ASCII host
+
+
+def load_public_suffixes(path):
+    with open(path, "rb") as handle:
+        return PublicSuffixes(handle.read())
+
+
+def rules_fingerprint(paths):
+    """SHA-256 over the files whose edits must force a full rebuild."""
+    digest = hashlib.sha256()
+    for path in paths:
+        digest.update(hashlib.sha256(_read_bytes(path) or b"").digest())
+    return digest.hexdigest()
+
+
 def http_fetch(url, etag):
     """GET ``url``; HTTP error statuses (including 304) are returned, not raised."""
     headers = {"User-Agent": USER_AGENT}
@@ -119,13 +175,16 @@ def _read_bytes(path):
         return None
 
 
-def _saved_etag(etag_file, url, out):
-    """The ETag saved for ``url``; None if either output is missing."""
+def _saved_etag(etag_file, url, out, fingerprint):
+    """The ETag saved for ``url``; None if either output is missing or the
+    rules (exclusions, Public Suffix List, this script) changed since."""
     if not etag_file or not all(os.path.isfile(os.path.join(out, name))
                                 for name in (LIST_NAME, META_NAME)):
         return None
     lines = (_read_bytes(etag_file) or b"").decode("latin-1").splitlines()
-    return lines[1] if len(lines) == 2 and lines[0] == url else None
+    if len(lines) != 3 or lines[0] != url or lines[2] != fingerprint:
+        return None
+    return lines[1]
 
 
 def _write_temp(path, data):
@@ -174,21 +233,25 @@ def build(args, fetch, sleep):
     if not all(url.startswith("https://") for url in urls):
         raise BuildError("source URLs must use https")
     excluded = load_excluded(args.excluded)
+    suffixes = load_public_suffixes(args.public_suffix_list)
+    fingerprint = rules_fingerprint([args.excluded, args.public_suffix_list,
+                                     os.path.abspath(__file__)])
 
     url = urls[0]
-    response = fetch(url, _saved_etag(args.etag_file, url, args.out))
+    response = fetch(url, _saved_etag(args.etag_file, url, args.out, fingerprint))
     if response.status == 403 and len(urls) > 1:
         print("primary source answered 403; trying the fallback", file=sys.stderr)
         sleep(PAUSE_SECONDS)
         url = urls[1]
-        response = fetch(url, _saved_etag(args.etag_file, url, args.out))
+        response = fetch(url, _saved_etag(args.etag_file, url, args.out, fingerprint))
     if response.status == 304:
         print("source not modified")
         return EXIT_NOT_MODIFIED
     if response.status != 200:
         raise BuildError(f"source answered HTTP {response.status}")
 
-    domains = sorted(parse_domains(response.body) - excluded)
+    domains = sorted(host for host in parse_domains(response.body) - excluded
+                     if not suffixes.is_public_suffix(host))
     if not domains:
         raise BuildError("no valid domains in the source")
     if len(domains) > MAX_ENTRIES:
@@ -211,7 +274,7 @@ def build(args, fetch, sleep):
     if args.etag_file:
         etag = response.headers.get("etag")
         files.append((args.etag_file,
-                      f"{url}\n{etag}\n".encode("latin-1") if etag else None))
+                      f"{url}\n{etag}\n{fingerprint}\n".encode("latin-1") if etag else None))
     os.makedirs(args.out, exist_ok=True)
     write_all(files)
     print(f"wrote {len(domains)} domains")
@@ -225,6 +288,7 @@ def main(argv=None, fetch=http_fetch, sleep=time.sleep):
     parser.add_argument("--out", required=True, help="output folder")
     parser.add_argument("--etag-file", help="keeps the ETag between runs")
     parser.add_argument("--excluded", default=DEFAULT_EXCLUDED)
+    parser.add_argument("--public-suffix-list", default=DEFAULT_PSL)
     args = parser.parse_args(argv)
     try:
         return build(args, fetch, sleep)

@@ -15,6 +15,39 @@ PRIMARY = "https://primary.invalid/list.txt"
 FALLBACK = "https://fallback.invalid/list.txt"
 OUTPUTS = ("phishing-domains.txt", "phishing-domains.json")
 
+# A small Public Suffix List in the real file's format (ICANN and PRIVATE).
+FIXTURE_PSL = """\
+// This Source Code Form is subject to the terms of the Mozilla Public
+// ===BEGIN ICANN DOMAINS===
+com
+uk
+co.uk
+jp
+*.kawasaki.jp
+!city.kawasaki.jp
+ck
+*.ck
+!www.ck
+cn
+公司.cn
+// ===END ICANN DOMAINS===
+// ===BEGIN PRIVATE DOMAINS===
+github.io
+r2.dev   trailing text after whitespace is ignored
+appspot.com
+blogspot.com
+// ===END PRIVATE DOMAINS===
+""".encode("utf-8")
+
+
+@pytest.fixture(autouse=True)
+def fixture_psl(tmp_path_factory, monkeypatch):
+    """Every build uses the small fixture list unless a test passes its own."""
+    path = tmp_path_factory.mktemp("psl") / "public_suffix_list.dat"
+    path.write_bytes(FIXTURE_PSL)
+    monkeypatch.setattr(build_feed, "DEFAULT_PSL", str(path))
+    return path
+
 
 class Fetch:
     """Returns the queued responses in order and records each call."""
@@ -85,9 +118,105 @@ def test_drops_invalid_entries(tmp_path):
 
 
 def test_excluded_platform_root_dropped_subdomain_kept(tmp_path):
-    body = b"github.io\nevil.github.io\nGoogle.com\nsites.google.com\nnotgoogle.com\n"
+    body = (b"github.io\nevil.github.io\nGoogle.com\nsites.google.com\nevil.google.com\n"
+            b"notgoogle.com\nwix.com\nwordpress.com\nbit.ly\nevil.wordpress.com\n")
     assert run(tmp_path, Fetch(ok(body))) == 0
-    assert lines(tmp_path) == ["evil.github.io", "notgoogle.com", "sites.google.com"]
+    assert lines(tmp_path) == ["evil.github.io", "evil.google.com", "evil.wordpress.com",
+                               "notgoogle.com"]
+
+
+def write_rules(tmp_path, excluded=b"", psl=FIXTURE_PSL):
+    rules = tmp_path.parent / (tmp_path.name + "-rules")
+    rules.mkdir(exist_ok=True)
+    (rules / "excluded.txt").write_bytes(excluded)
+    (rules / "psl.dat").write_bytes(psl)
+    return rules / "excluded.txt", rules / "psl.dat"
+
+
+def test_public_suffix_entries_dropped_subdomains_kept(tmp_path):
+    excluded, psl = write_rules(tmp_path)  # no exclusions: only the list decides
+    body = "\n".join([
+        "r2.dev", "evil.r2.dev", "appspot.com", "x.appspot.com", "github.io", "evil.github.io",
+        "blogspot.com", "co.uk", "evil.co.uk", "foo.ck", "a.foo.ck", "www.ck",
+        "foo.kawasaki.jp", "city.kawasaki.jp", "xn--55qx5d.cn", "evil.xn--55qx5d.cn",
+        "notasuffix.dev", "evil.example",
+    ]).encode("ascii") + b"\n"
+    assert run(tmp_path, Fetch(ok(body)), "--excluded", str(excluded),
+               "--public-suffix-list", str(psl)) == 0
+    assert lines(tmp_path) == sorted([
+        "evil.r2.dev", "x.appspot.com", "evil.github.io", "evil.co.uk", "a.foo.ck", "www.ck",
+        "city.kawasaki.jp", "evil.xn--55qx5d.cn", "notasuffix.dev", "evil.example"])
+
+
+def test_public_suffixes_rules():
+    suffixes = build_feed.PublicSuffixes(FIXTURE_PSL)
+    for host in ("co.uk", "r2.dev", "github.io", "foo.ck", "x.kawasaki.jp", "xn--55qx5d.cn"):
+        assert suffixes.is_public_suffix(host), host
+    for host in ("evil.co.uk", "evil.r2.dev", "www.ck", "city.kawasaki.jp", "a.foo.ck",
+                 "kawasaki.jp", "example.com", "evil.xn--55qx5d.cn", "trailing"):
+        assert not suffixes.is_public_suffix(host), host
+
+
+def test_shipped_public_suffix_list_includes_the_private_section():
+    with open(build_feed.__file__.replace("build_feed.py", "public_suffix_list.dat"), "rb") as f:
+        data = f.read()
+    assert b"===BEGIN PRIVATE DOMAINS===" in data and b"Mozilla Public" in data
+    suffixes = build_feed.PublicSuffixes(data)
+    for host in ("r2.dev", "github.io", "appspot.com", "blogspot.com", "co.uk", "foo.ck"):
+        assert suffixes.is_public_suffix(host), host
+    for host in ("evil.github.io", "google.com", "www.ck", "evil.r2.dev"):
+        assert not suffixes.is_public_suffix(host), host
+
+
+def test_only_public_suffixes_fails_like_an_empty_list(tmp_path):
+    before = seed(tmp_path)
+    assert run(tmp_path, Fetch(ok(b"co.uk\nr2.dev\n"))) == 1
+    assert snapshot(tmp_path) == before
+
+
+def seed_with_rules(tmp_path):
+    excluded, psl = write_rules(tmp_path, b"wix.com\n")
+    extra = ("--excluded", str(excluded), "--public-suffix-list", str(psl))
+    assert run(tmp_path, Fetch(ok(b"old.example\n", etag='"v1"')), *extra) == 0
+    fetch = Fetch(status(304))
+    assert run(tmp_path, fetch, *extra) == 3
+    assert fetch.calls == [(PRIMARY, '"v1"')]
+    return excluded, psl, extra
+
+
+@pytest.mark.parametrize("edited", ["excluded", "psl"])
+def test_rule_edits_skip_the_saved_etag(tmp_path, edited):
+    excluded, psl, extra = seed_with_rules(tmp_path)
+    if edited == "excluded":
+        excluded.write_bytes(b"wix.com\nold.example\n")
+    else:
+        psl.write_bytes(FIXTURE_PSL + b"old.example\n")
+    fetch = Fetch(ok(b"old.example\nnew.example\n", etag='"v1"'))
+    assert run(tmp_path, fetch, *extra) == 0
+    assert fetch.calls == [(PRIMARY, None)]
+    assert lines(tmp_path) == ["new.example"]
+    fetch = Fetch(status(304))  # the new fingerprint is saved with the ETag
+    assert run(tmp_path, fetch, *extra) == 3
+    assert fetch.calls == [(PRIMARY, '"v1"')]
+
+
+def test_script_edit_skips_the_saved_etag(tmp_path, monkeypatch):
+    excluded, psl, extra = seed_with_rules(tmp_path)
+    script = tmp_path.parent / (tmp_path.name + "-rules") / "build_feed.py"
+    script.write_bytes(b"# edited\n")
+    monkeypatch.setattr(build_feed, "__file__", str(script))
+    fetch = Fetch(ok(b"old.example\n", etag='"v1"'))
+    assert run(tmp_path, fetch, *extra) == 0
+    assert fetch.calls == [(PRIMARY, None)]
+
+
+def test_etag_file_without_fingerprint_is_ignored(tmp_path):
+    seed(tmp_path)
+    (tmp_path / ".etag").write_bytes(f"{PRIMARY}\n\"v1\"\n".encode("latin-1"))
+    fetch = Fetch(ok(b"old.example\n", etag='"v1"'))
+    assert run(tmp_path, fetch) == 0
+    assert fetch.calls == [(PRIMARY, None)]
+
 
 
 def test_shipped_exclusions_are_valid_and_cover_the_platforms():
@@ -98,7 +227,11 @@ def test_shipped_exclusions_are_valid_and_cover_the_platforms():
     assert len(entries) == len(set(entries))
     assert {"google.com", "github.io", "googleusercontent.com", "blogspot.com",
             "microsoft.com", "amazonaws.com", "pages.dev", "web.app",
-            "godaddysites.com"} <= set(entries)
+            "godaddysites.com", "wordpress.com", "wix.com", "sites.google.com",
+            "docs.google.com", "drive.google.com", "forms.gle", "storage.googleapis.com",
+            "firebasestorage.googleapis.com", "onedrive.live.com", "1drv.ms", "bit.ly",
+            "t.co", "tinyurl.com", "000webhostapp.com", "appspot.com", "r2.dev",
+            "ngrok-free.app"} <= set(entries)
 
 
 def test_metadata_sha_matches_txt(tmp_path):

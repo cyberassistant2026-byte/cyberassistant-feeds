@@ -27,3 +27,12 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Public Suffix List
+
+`public_suffix_list.dat` is an unmodified copy of the
+[Public Suffix List](https://publicsuffix.org/), downloaded from
+https://publicsuffix.org/list/public_suffix_list.dat. It is used, only to drop
+entries that are themselves public suffixes, under the Mozilla Public License
+2.0 (MPL-2.0): https://mozilla.org/MPL/2.0/. The license header is kept at
+the top of the file.

@@ -1,6 +1,8 @@
-# Root domains of big shared platforms that must never be flagged.
+# Big shared platforms and shared hosts that must never be flagged.
 # Only an exact match is dropped: subdomains (for example evil.github.io)
-# stay in the feed. One registrable domain per line.
+# stay in the feed. One host per line. Entries that are themselves public
+# suffixes (public_suffix_list.dat, PRIVATE section included) are dropped
+# anyway; this list covers shared hosts the Public Suffix List does not.
 google.com
 googleusercontent.com
 youtube.com
@@ -36,3 +38,20 @@ dropbox.com
 wixsite.com
 weebly.com
 godaddysites.com
+wordpress.com
+wix.com
+000webhostapp.com
+ngrok-free.app
+appspot.com
+r2.dev
+sites.google.com
+docs.google.com
+drive.google.com
+forms.gle
+storage.googleapis.com
+firebasestorage.googleapis.com
+onedrive.live.com
+1drv.ms
+bit.ly
+t.co
+tinyurl.com

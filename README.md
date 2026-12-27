@@ -3,7 +3,7 @@
 A daily mirror of the active phishing domains from
 [Phishing.Database](https://github.com/Phishing-Database/Phishing.Database),
 filtered for the CyberAssistant desktop app. Attribution and the upstream
-license are in `NOTICE.md`.
+licenses (Phishing.Database, MIT; Public Suffix List, MPL-2.0) are in `NOTICE.md`.
 
 ## Files
 
@@ -14,15 +14,21 @@ license are in `NOTICE.md`.
   `sha256` is the hex SHA-256 of the exact bytes of `phishing-domains.txt`.
   `generated_at` is UTC ISO-8601; `source_last_modified` is the upstream
   `Last-Modified` header as sent, or null.
-- `.etag`: the source URL and its ETag, used for `If-None-Match` on the next run.
-  Delete it to force a rebuild, for example after editing
-  `excluded_platforms.txt` or `build_feed.py`.
+- `.etag`: the source URL, its ETag, and a SHA-256 fingerprint of
+  `excluded_platforms.txt`, `public_suffix_list.dat` and `build_feed.py`. The
+  ETag is sent as `If-None-Match` on the next run only while the fingerprint is
+  unchanged, so editing any of those files forces a full rebuild. Delete the
+  file to force a rebuild by hand.
+- `public_suffix_list.dat`: a vendored copy of the Public Suffix List (ICANN and
+  PRIVATE sections). The build never downloads it. To refresh it, replace it
+  with https://publicsuffix.org/list/public_suffix_list.dat and commit.
 
 ## Building
 
 `.github/workflows/update-feed.yml` runs daily at 03:17 UTC, and on demand.
 
     python build_feed.py --source-url URL --out DIR [--fallback-url URL] [--etag-file F]
+        [--excluded FILE] [--public-suffix-list FILE]
 
 Exit codes: 0 written, 3 source not modified, 1 failure. A failure leaves the
 previous files in place.
@@ -34,8 +40,14 @@ answers HTTP 403. The script uses the Python standard library only.
 
 - Lines that are not ASCII hostnames with at least one dot are dropped, as are
   IP addresses, comments and URLs.
-- An entry that exactly matches a domain in `excluded_platforms.txt` is dropped.
-  Its subdomains are kept.
+- An entry that is itself a public suffix under the full Public Suffix List
+  (PRIVATE section included, for example `github.io`, `r2.dev`, `appspot.com`)
+  is dropped. Exact, wildcard (`*.x`) and exception (`!x`) rules apply. Its
+  subdomains are kept (`evil.github.io` stays).
+- An entry that exactly matches a host in `excluded_platforms.txt` is dropped.
+  Its subdomains are kept. The file lists big shared platforms and shared hosts
+  that the Public Suffix List does not cover (for example `wordpress.com`,
+  `wix.com`, `sites.google.com`, `bit.ly`).
 - Limits (the app's own): 300,000 entries and 16 MB. Beyond either, the build
   fails and publishes nothing new. This is deliberate: a truncated list would
   silently lose an arbitrary part of the feed.
